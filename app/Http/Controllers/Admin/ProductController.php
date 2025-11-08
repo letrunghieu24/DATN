@@ -5,128 +5,163 @@ namespace App\Http\Controllers\Admin;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Str;
+use App\Models\ProductCategory;
+use App\Models\Product;
+
 
 class ProductController extends Controller
 {
-    /**
-     * Display a listing of the resource.
-     */
-    public function index()
+    public function product(Request $request)
     {
-        // TODO: Implement product listing
-        return view('admins.product.index');
+        // Các bộ lọc
+        $search = $request->input('search');
+        $category = $request->input('category_id');
+        $brand = $request->input('brand');
+        $status = $request->input('status');
+        $stock = $request->input('stock');
+
+        // Query cơ bản
+        $query = Product::query()->with('category');
+
+        if ($request->filled('search')) {
+            $query->where('name', 'like', '%' . $request->search . '%');
+        }
+        if ($request->filled('category_id')) {
+            $query->where('category_id', $request->category_id);
+        }
+        if ($request->filled('brand')) {
+            $query->where('brand', $request->brand);
+        }
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+        if ($request->filled('stock')) {
+            if ($request->stock === 'in') {
+                $query->where('stock', '>', 0);
+            } elseif ($request->stock === 'low') {
+                $query->where('stock', '<', 10)->where('stock', '>', 0);
+            } elseif ($request->stock === 'out') {
+                $query->where('stock', 0);
+            }
+        }
+
+        $products = $query->latest()->paginate(10)->withQueryString();
+
+
+        // Dữ liệu thống kê
+        $totalProducts = Product::count();
+        $activeProducts = Product::where('status', 'active')->count();
+        $inactiveProducts = Product::where('status', 'inactive')->count();
+        $lowStockProducts = Product::where('stock', '<=', 5)->where('stock', '>', 0)->count();
+
+        // Danh mục để fill filter
+        $categories = ProductCategory::all();
+        $brands = Product::select('brand')
+            ->distinct()
+            ->whereNotNull('brand')
+            ->get()
+            ->pluck('brand'); // Lấy ra collection chỉ có tên brand
+
+
+        return view('admin.products.product.product-list', compact(
+            'products',
+            'categories',
+            'brands',
+            'totalProducts',
+            'activeProducts',
+            'inactiveProducts',
+            'lowStockProducts'
+        ));
     }
 
-    /**
-     * Show the form for creating a new resource.
-     */
     public function create()
     {
-        return view('admins.product.add');
+        $categories = ProductCategory::all();
+        return view('admin.products.product.product-add', compact('categories'));
     }
 
     /**
-     * Store a newly created resource in storage.
+     * Lưu sản phẩm mới
      */
     public function store(Request $request)
     {
-        // Validation rules
-        $request->validate([
+        $validated = $request->validate([
             'name' => 'required|string|max:255',
-            'description' => 'nullable|string|max:1000',
+            'sku' => 'nullable|string|max:255',
+            'category_id' => 'required|integer',
             'price' => 'required|numeric|min:0',
-            'category_id' => 'required|integer|exists:categories,id',
-            'stock' => 'nullable|integer|min:0',
-            'status' => 'required|in:active,inactive',
-            'images.*' => 'nullable|image|mimes:jpeg,png,jpg,gif|max:10240', // 10MB max
-        ], [
-            'name.required' => 'Tên sản phẩm là bắt buộc.',
-            'name.max' => 'Tên sản phẩm không được vượt quá 255 ký tự.',
-            'price.required' => 'Giá sản phẩm là bắt buộc.',
-            'price.numeric' => 'Giá sản phẩm phải là số.',
-            'price.min' => 'Giá sản phẩm không được âm.',
-            'category_id.required' => 'Danh mục là bắt buộc.',
-            'category_id.exists' => 'Danh mục không tồn tại.',
-            'status.required' => 'Trạng thái là bắt buộc.',
-            'status.in' => 'Trạng thái không hợp lệ.',
-            'images.*.image' => 'File phải là hình ảnh.',
-            'images.*.mimes' => 'Hình ảnh phải có định dạng: jpeg, png, jpg, gif.',
-            'images.*.max' => 'Kích thước hình ảnh không được vượt quá 10MB.',
+            'stock' => 'required|integer|min:0',
+            'status' => 'required|string',
+            'brand' => 'nullable|string|max:255',
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
         ]);
 
-        try {
-            // Handle image uploads
-            $imagePaths = [];
-            if ($request->hasFile('images')) {
-                foreach ($request->file('images') as $image) {
-                    $filename = Str::uuid() . '.' . $image->getClientOriginalExtension();
-                    $path = $image->storeAs('products', $filename, 'public');
-                    $imagePaths[] = $path;
-                }
-            }
-
-            // TODO: Create product in database
-            // For now, we'll just return success
-            $productData = [
-                'name' => $request->name,
-                'description' => $request->description,
-                'price' => $request->price,
-                'category_id' => $request->category_id,
-                'stock' => $request->stock ?? 0,
-                'status' => $request->status,
-                'images' => json_encode($imagePaths),
-                'created_at' => now(),
-            ];
-
-            // TODO: Save to database
-            // Product::create($productData);
-
-            return redirect()->route('admin.products.index')
-                ->with('success', 'Sản phẩm đã được thêm thành công!');
-
-        } catch (\Exception $e) {
-            return redirect()->back()
-                ->withInput()
-                ->with('error', 'Có lỗi xảy ra khi thêm sản phẩm: ' . $e->getMessage());
+        // Xử lý upload ảnh nếu có
+        if ($request->hasFile('image')) {
+            $path = $request->file('image')->store('products', 'public');
+            $validated['image'] = $path;
         }
+
+        // Tự sinh code/SKU nếu không nhập hoặc để trống
+        if (empty($validated['sku'])) {
+            do {
+                $validated['sku'] = 'PRD-' . strtoupper(Str::random(6));
+            } while (Product::where('sku', $validated['sku'])->exists());
+        }
+
+        Product::create($validated);
+
+        return redirect()->route('admin.product-list')->with('success', 'Thêm sản phẩm thành công.');
     }
 
-    /**
-     * Display the specified resource.
-     */
-    public function show(string $id)
+    // /**
+    //  * Form chỉnh sửa
+    //  */
+    public function edit($id)
     {
-        // TODO: Implement product show
-        return view('admins.product.show');
+        $product = Product::findOrFail($id);
+        $categories = ProductCategory::all();
+
+        return view('admin.products.product.product-edit', compact('product', 'categories'));
     }
 
-    /**
-     * Show the form for editing the specified resource.
-     */
-    public function edit(string $id)
+    // /**
+    //  * Cập nhật sản phẩm
+    //  */
+    public function update(Request $request, $id)
     {
-        // TODO: Implement product edit
-        return view('admins.product.edit');
+        $product = Product::findOrFail($id);
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'category_id' => 'required|integer',
+            'price' => 'required|numeric|min:0',
+            'stock' => 'required|integer|min:0',
+            'status' => 'required|string',
+            'brand' => 'nullable|string|max:255',
+            'image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
+            'sku' => 'nullable|string|unique:products,sku,' . $product->id,
+        ]);
+
+        if ($request->hasFile('image')) {
+            $path = $request->file('image')->store('products', 'public');
+            $validated['image'] = $path;
+        }
+
+
+        $product->update($validated);
+
+        return redirect()->route('admin.product-list')->with('success', 'Cập nhật sản phẩm thành công.');
     }
 
-    /**
-     * Update the specified resource in storage.
-     */
-    public function update(Request $request, string $id)
+    // /**
+    //  * Xóa sản phẩm
+    //  */
+    public function destroy($id)
     {
-        // TODO: Implement product update
-        return redirect()->route('admin.products.index')
-            ->with('success', 'Sản phẩm đã được cập nhật thành công!');
-    }
-
-    /**
-     * Remove the specified resource from storage.
-     */
-    public function destroy(string $id)
-    {
-        // TODO: Implement product delete
-        return redirect()->route('admin.products.index')
-            ->with('success', 'Sản phẩm đã được xóa thành công!');
+        Product::findOrFail($id)->delete();
+        return redirect()->route('admin.product-list')->with('success', 'Đã xóa sản phẩm.');
     }
 }

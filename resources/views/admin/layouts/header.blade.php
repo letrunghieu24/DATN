@@ -383,7 +383,7 @@
                 <a class="flex items-center text-gray-700 dark:text-gray-400" href="#"
                     @click.prevent="dropdownOpen = ! dropdownOpen">
                     <span class="mr-3 h-11 w-11 overflow-hidden rounded-full">
-                        <img src="{{$user->avatar}}"
+                        <img src="{{auth()->user()->avatar}}"
                             alt="User" />
                     </span>
 
